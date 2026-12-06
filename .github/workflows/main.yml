@@ -5,7 +5,7 @@ on:
       anydesk_password:
         description: 'Senha para conectar no AnyDesk'
         required: true
-        default: 'SenhaForte123!'
+        default: 'enzo2020'
 
 jobs:
   build:
@@ -18,29 +18,58 @@ jobs:
         run: |
           choco install anydesk -y --no-progress
 
-      - name: Configurar Senha do Windows e Iniciar AnyDesk
+      - name: Configurar Senha e Iniciar AnyDesk
         shell: powershell
         run: |
           $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
           $senha = "${{ github.event.inputs.anydesk_password }}"
 
-          # Define a senha do usuário runneradmin sem usar ConvertTo-SecureString
+          # Desativa a exigência de senha complexa do Windows Server
+          secedit /export /cfg C:\secpol.cfg | Out-Null
+          (Get-Content C:\secpol.cfg) -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' -replace 'MinimumPasswordLength = \d+', 'MinimumPasswordLength = 4' | Set-Content C:\secpol.cfg
+          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
+          Remove-Item C:\secpol.cfg -Force -ErrorAction SilentlyContinue
+
+          # Define a senha do usuário runneradmin
           net user runneradmin "$senha"
 
-          # Inicia o AnyDesk pelo caminho completo
+          # Inicia o serviço e o aplicativo do AnyDesk
+          Start-Service -Name "AnyDesk" -ErrorAction SilentlyContinue
           Start-Process -FilePath $exe
-          Start-Sleep -Seconds 8
 
-          # Define a senha de acesso não supervisionado no AnyDesk
-          $senha | & $exe --set-password
-          Start-Sleep -Seconds 3
+          # Aguarda o AnyDesk gerar o ID no system.conf (até 30 segundos)
+          $confPath = "C:\ProgramData\AnyDesk\system.conf"
+          $id = ""
+          for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Seconds 2
+            if (Test-Path $confPath) {
+              $match = Select-String -Path $confPath -Pattern "ad\.anynet\.id=(\d+)" -ErrorAction SilentlyContinue
+              if ($match) {
+                $id = $match.Matches.Groups[1].Value
+                break
+              }
+            }
+            $cliId = (& $exe --get-id 2>$null)
+            if ($cliId -match "^\d+$") {
+              $id = $cliId.Trim()
+              break
+            }
+          }
 
-          # Exibe o ID do AnyDesk no log do GitHub Actions
-          $id = & $exe --get-id
+          # Grava a senha de acesso não supervisionado no AnyDesk
+          cmd /c "echo $senha| `"$exe`" --set-password"
+          Start-Sleep -Seconds 2
+
           Write-Host "========================================"
           Write-Host "ANYDESK ID: $id"
           Write-Host "SENHA: $senha"
           Write-Host "========================================"
+
+          if (-not $id) {
+            Write-Error "Não foi possível obter o ID do AnyDesk."
+            exit 1
+          }
+          exit 0
 
       - name: Manter Sessão e AnyDesk Ativos
         shell: powershell
@@ -49,6 +78,7 @@ jobs:
           while ($true) {
             if (-not (Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue)) {
               Write-Host "AnyDesk fechou, reiniciando..."
+              Start-Service -Name "AnyDesk" -ErrorAction SilentlyContinue
               Start-Process -FilePath $exe
             }
             Start-Sleep -Seconds 60
