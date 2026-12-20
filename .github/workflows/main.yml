@@ -1,11 +1,6 @@
-name: macOS Cloud PC - VNC
+name: macOS Cloud PC - VNC (Auto Login)
 on:
   workflow_dispatch:
-    inputs:
-      vnc_password:
-        description: 'Senha para conectar no VNC'
-        required: true
-        default: 'enzo2020'
 
 jobs:
   build:
@@ -14,35 +9,42 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Configurar VNC Nativo
+      - name: Criar Usuário, Gerar Senha e Ativar VNC
         run: |
-          SENHA="${{ github.event.inputs.vnc_password }}"
+          # Gera uma senha aleatória segura (sem caracteres que quebram no terminal)
+          SENHA=$(openssl rand -base64 9 | tr -dc 'a-zA-Z0-9' | head -c 10)
+          USUARIO="macuser"
 
           # Desativa Spotlight para economizar CPU/RAM
           sudo mdutil -i off -a
 
-          # Ativa o Compartilhamento de Tela (Apple Remote Desktop / VNC)
+          # Cria um novo usuário administrador com a senha gerada
+          sudo sysadminctl -addUser "$USUARIO" -fullName "Mac User" -password "$SENHA" -admin
+
+          # Ativa o Compartilhamento de Tela (Apple Remote Desktop / VNC) para o novo usuário
           sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
             -activate -configure -access -on \
-            -users runner -privs -all \
+            -users "$USUARIO" -privs -all \
             -restart -agent -menu
 
           sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
             -configure -clientopts -setvnclegacy -vnclegacy yes \
             -setvncpw -vncpw "$SENHA"
 
-      - name: Iniciar Túnel TCP com Pinggy (Sem cartão)
+          # Salva para usar no próximo step
+          echo "VNC_USER=$USUARIO" >> $GITHUB_ENV
+          echo "VNC_PASS=$SENHA" >> $GITHUB_ENV
+
+      - name: Iniciar Túnel TCP com Pinggy
         run: |
-          # Abre o túnel TCP para a porta 5900 (VNC) em segundo plano
           ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:5900 tcp@a.pinggy.io > pinggy.log 2>&1 &
           sleep 6
 
-          # Mostra o endereço gerado no log
-          cat pinggy.log
           ENDERECO=$(grep -oE 'tcp://[^ ]+' pinggy.log | head -n 1 | sed 's|tcp://||')
           echo "========================================"
           echo "ENDEREÇO VNC: $ENDERECO"
-          echo "SENHA: ${{ github.event.inputs.vnc_password }}"
+          echo "USUÁRIO: $VNC_USER"
+          echo "SENHA: $VNC_PASS"
           echo "========================================"
 
       - name: Manter Sessão Ativa
