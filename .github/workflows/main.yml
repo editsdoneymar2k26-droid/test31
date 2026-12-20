@@ -17,19 +17,16 @@ jobs:
       - name: Configurar VNC Nativo
         run: |
           SENHA="${{ github.event.inputs.vnc_password }}"
-          
+
           # Desativa Spotlight para economizar CPU/RAM
           sudo mdutil -i off -a
-          
-          # Define a senha do usuário runner
-          sudo dscl . -passwd /Users/runner "$SENHA"
-          
+
           # Ativa o Compartilhamento de Tela (Apple Remote Desktop / VNC)
           sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
             -activate -configure -access -on \
             -users runner -privs -all \
             -restart -agent -menu
-            
+
           sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
             -configure -clientopts -setvnclegacy -vnclegacy yes \
             -setvncpw -vncpw "$SENHA"
@@ -40,11 +37,11 @@ jobs:
         run: |
           brew install --cask ngrok
           ngrok config add-authtoken "$NGROK_AUTH_TOKEN"
-          
+
           # Abre o túnel TCP na porta 5900 (VNC) em segundo plano
           ngrok tcp 5900 --log=stdout > ngrok.log &
           sleep 5
-          
+
           # Extrai o endereço gerado pelo ngrok
           ENDERECO=$(grep -o 'tcp://[^ ]*' ngrok.log | head -n 1 | sed 's|tcp://||')
           echo "========================================"
