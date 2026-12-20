@@ -1,54 +1,57 @@
-name: macOS Cloud PC - VNC (Auto Login)
+name: Windows Cloud PC - RDP (Tailscale)
 on:
   workflow_dispatch:
+    inputs:
+      rdp_password:
+        description: 'Senha para conectar no RDP'
+        required: true
+        default: 'enzo2020'
 
 jobs:
   build:
     name: Start Building...
-    runs-on: macos-latest
+    runs-on: windows-latest
     timeout-minutes: 360
 
     steps:
-      - name: Criar Usuário, Gerar Senha e Ativar VNC
+      - name: Ativar RDP e Configurar Senha
+        shell: powershell
         run: |
-          # Gera uma senha aleatória segura (sem caracteres que quebram no terminal)
-          SENHA=$(openssl rand -base64 9 | tr -dc 'a-zA-Z0-9' | head -c 10)
-          USUARIO="macuser"
+          $senha = "${{ github.event.inputs.rdp_password }}"
 
-          # Desativa Spotlight para economizar CPU/RAM
-          sudo mdutil -i off -a
+          # Desativa exigência de senha complexa e troca a senha do runneradmin
+          secedit /export /cfg C:\secpol.cfg | Out-Null
+          (Get-Content C:\secpol.cfg) -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' -replace 'MinimumPasswordLength = \d+', 'MinimumPasswordLength = 4' | Set-Content C:\secpol.cfg
+          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
+          Remove-Item C:\secpol.cfg -Force -ErrorAction SilentlyContinue
+          net user runneradmin "$senha"
 
-          # Cria um novo usuário administrador com a senha gerada
-          sudo sysadminctl -addUser "$USUARIO" -fullName "Mac User" -password "$SENHA" -admin
+          # Ativa o RDP (Área de Trabalho Remota) e libera no Firewall
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -value 1
 
-          # Ativa o Compartilhamento de Tela (Apple Remote Desktop / VNC) para o novo usuário
-          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
-            -activate -configure -access -on \
-            -users "$USUARIO" -privs -all \
-            -restart -agent -menu
-
-          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
-            -configure -clientopts -setvnclegacy -vnclegacy yes \
-            -setvncpw -vncpw "$SENHA"
-
-          # Salva para usar no próximo step
-          echo "VNC_USER=$USUARIO" >> $GITHUB_ENV
-          echo "VNC_PASS=$SENHA" >> $GITHUB_ENV
-
-      - name: Iniciar Túnel TCP com Pinggy
+      - name: Instalar e Conectar Tailscale
+        shell: powershell
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:5900 tcp@a.pinggy.io > pinggy.log 2>&1 &
-          sleep 6
+          choco install tailscale -y --no-progress
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          Start-Sleep -Seconds 5
+          & $ts up --authkey="$env:TS_AUTHKEY" --hostname="windows-cloud"
+          Start-Sleep -Seconds 3
 
-          ENDERECO=$(grep -oE 'tcp://[^ ]+' pinggy.log | head -n 1 | sed 's|tcp://||')
-          echo "========================================"
-          echo "ENDEREÇO VNC: $ENDERECO"
-          echo "USUÁRIO: $VNC_USER"
-          echo "SENHA: $VNC_PASS"
-          echo "========================================"
+          $ip = (& $ts ip -4).Trim()
+          Write-Host "========================================"
+          Write-Host "ENDEREÇO RDP: $ip"
+          Write-Host "USUÁRIO: runneradmin"
+          Write-Host "SENHA: ${{ github.event.inputs.rdp_password }}"
+          Write-Host "========================================"
 
       - name: Manter Sessão Ativa
+        shell: powershell
         run: |
-          while true; do
-            sleep 60
-          done
+          while ($true) {
+            Start-Sleep -Seconds 60
+          }
