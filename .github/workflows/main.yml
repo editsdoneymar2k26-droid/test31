@@ -1,85 +1,59 @@
-name: Windows Cloud PC - AnyDesk (Fixed)
+name: macOS Cloud PC - VNC
 on:
   workflow_dispatch:
     inputs:
-      anydesk_password:
-        description: 'Senha para conectar no AnyDesk'
+      vnc_password:
+        description: 'Senha para conectar no VNC'
         required: true
         default: 'enzo2020'
 
 jobs:
   build:
     name: Start Building...
-    runs-on: windows-latest
+    runs-on: macos-latest
     timeout-minutes: 360
 
     steps:
-      - name: Instalar AnyDesk
+      - name: Configurar VNC Nativo
         run: |
-          choco install anydesk -y --no-progress
+          SENHA="${{ github.event.inputs.vnc_password }}"
+          
+          # Desativa Spotlight para economizar CPU/RAM
+          sudo mdutil -i off -a
+          
+          # Define a senha do usuário runner
+          sudo dscl . -passwd /Users/runner "$SENHA"
+          
+          # Ativa o Compartilhamento de Tela (Apple Remote Desktop / VNC)
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+            -activate -configure -access -on \
+            -users runner -privs -all \
+            -restart -agent -menu
+            
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+            -configure -clientopts -setvnclegacy -vnclegacy yes \
+            -setvncpw -vncpw "$SENHA"
 
-      - name: Configurar Senha e Iniciar AnyDesk
-        shell: powershell
+      - name: Instalar e Iniciar Ngrok
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
         run: |
-          $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
-          $senha = "${{ github.event.inputs.anydesk_password }}"
+          brew install --cask ngrok
+          ngrok config add-authtoken "$NGROK_AUTH_TOKEN"
+          
+          # Abre o túnel TCP na porta 5900 (VNC) em segundo plano
+          ngrok tcp 5900 --log=stdout > ngrok.log &
+          sleep 5
+          
+          # Extrai o endereço gerado pelo ngrok
+          ENDERECO=$(grep -o 'tcp://[^ ]*' ngrok.log | head -n 1 | sed 's|tcp://||')
+          echo "========================================"
+          echo "ENDEREÇO VNC: $ENDERECO"
+          echo "SENHA: ${{ github.event.inputs.vnc_password }}"
+          echo "========================================"
 
-          # Desativa a exigência de senha complexa do Windows Server
-          secedit /export /cfg C:\secpol.cfg | Out-Null
-          (Get-Content C:\secpol.cfg) -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' -replace 'MinimumPasswordLength = \d+', 'MinimumPasswordLength = 4' | Set-Content C:\secpol.cfg
-          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
-          Remove-Item C:\secpol.cfg -Force -ErrorAction SilentlyContinue
-
-          # Define a senha do usuário runneradmin
-          net user runneradmin "$senha"
-
-          # Inicia o serviço e o aplicativo do AnyDesk
-          Start-Service -Name "AnyDesk" -ErrorAction SilentlyContinue
-          Start-Process -FilePath $exe
-
-          # Aguarda o AnyDesk gerar o ID no system.conf (até 30 segundos)
-          $confPath = "C:\ProgramData\AnyDesk\system.conf"
-          $id = ""
-          for ($i = 0; $i -lt 15; $i++) {
-            Start-Sleep -Seconds 2
-            if (Test-Path $confPath) {
-              $match = Select-String -Path $confPath -Pattern "ad\.anynet\.id=(\d+)" -ErrorAction SilentlyContinue
-              if ($match) {
-                $id = $match.Matches.Groups[1].Value
-                break
-              }
-            }
-            $cliId = (& $exe --get-id 2>$null)
-            if ($cliId -match "^\d+$") {
-              $id = $cliId.Trim()
-              break
-            }
-          }
-
-          # Grava a senha de acesso não supervisionado no AnyDesk
-          cmd /c "echo $senha| `"$exe`" --set-password"
-          Start-Sleep -Seconds 2
-
-          Write-Host "========================================"
-          Write-Host "ANYDESK ID: $id"
-          Write-Host "SENHA: $senha"
-          Write-Host "========================================"
-
-          if (-not $id) {
-            Write-Error "Não foi possível obter o ID do AnyDesk."
-            exit 1
-          }
-          exit 0
-
-      - name: Manter Sessão e AnyDesk Ativos
-        shell: powershell
+      - name: Manter Sessão Ativa
         run: |
-          $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
-          while ($true) {
-            if (-not (Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue)) {
-              Write-Host "AnyDesk fechou, reiniciando..."
-              Start-Service -Name "AnyDesk" -ErrorAction SilentlyContinue
-              Start-Process -FilePath $exe
-            }
-            Start-Sleep -Seconds 60
-          }
+          while true; do
+            sleep 60
+          done
